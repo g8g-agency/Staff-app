@@ -109,10 +109,9 @@ Future<void> bootstrap({
         const secureStorage = SecureLocalStorage();
         final refreshToken = await secureStorage.read('refresh_token');
         if (refreshToken != null) {
-          // recoverSession exchanges a refresh token for a new access+refresh pair.
-          // setSession() expects a full persisted JSON session string — NOT a raw
-          // refresh token. Using recoverSession() is the correct API for this.
-          await client.auth.recoverSession(refreshToken);
+          // setSession() exchanges a refresh token for a fresh session pair in gotrue v2.
+          // recoverSession() expects a full persisted JSON session string.
+          await client.auth.setSession(refreshToken);
           talker.info('[Supabase] Stored session recovered successfully.');
         } else {
           talker.warning('[Supabase] Stored context exists but no refresh token found.');

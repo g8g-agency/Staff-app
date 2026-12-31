@@ -1,10 +1,11 @@
 // lib/features/tables/presentation/widgets/table_card.dart
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import '../../domain/entities/restaurant_table.dart';
 import '../../../../core/theme/app_colors.dart';
 
-class TableCard extends StatelessWidget {
+class TableCard extends StatefulWidget {
   final RestaurantTable table;
   final VoidCallback onTap;
   final Function(TableStatus) onStatusChange;
@@ -15,6 +16,17 @@ class TableCard extends StatelessWidget {
     required this.onTap,
     required this.onStatusChange,
   });
+
+  @override
+  State<TableCard> createState() => _TableCardState();
+}
+
+class _TableCardState extends State<TableCard> {
+  bool _pressed = false;
+
+  RestaurantTable get table => widget.table;
+  VoidCallback get onTap => widget.onTap;
+  Function(TableStatus) get onStatusChange => widget.onStatusChange;
 
   Color _getStatusColor(TableStatus status) {
     switch (status) {
@@ -62,40 +74,60 @@ class TableCard extends StatelessWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final lightTint = Color.alphaBlend(statusColor.withValues(alpha: 0.09), Colors.white);
+
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: isDark ? AppColors.darkBorder : AppColors.lightBorder,
-              width: 1.5,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: statusColor.withValues(alpha: 0.06),
-                blurRadius: 16,
-                offset: const Offset(0, 8),
+      child: Listener(
+        onPointerDown: (_) => setState(() => _pressed = true),
+        onPointerUp: (_) {
+          if (_pressed) setState(() => _pressed = false);
+        },
+        onPointerCancel: (_) {
+          if (_pressed) setState(() => _pressed = false);
+        },
+        child: GestureDetector(
+          onTap: () {
+            HapticFeedback.lightImpact();
+            onTap();
+          },
+          child: AnimatedScale(
+            scale: (_pressed && !reduceMotion) ? 0.96 : 1.0,
+            duration: Duration(milliseconds: reduceMotion ? 0 : (_pressed ? 90 : 180)),
+            curve: _pressed ? Curves.easeOut : Curves.easeOutBack,
+            child: AnimatedContainer(
+              duration: Duration(milliseconds: reduceMotion ? 0 : 240),
+              curve: Curves.easeOutCubic,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(
+                  color: statusColor.withValues(alpha: isDark ? 0.45 : 0.34),
+                  width: 1.5,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: statusColor.withValues(alpha: _pressed ? 0.06 : 0.14),
+                    blurRadius: _pressed ? 8 : 18,
+                    offset: Offset(0, _pressed ? 3 : 8),
+                  ),
+                ],
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: isDark
+                      ? [
+                          AppColors.darkSurface,
+                          AppColors.darkSurfaceCard,
+                        ]
+                      : [
+                          Colors.white,
+                          lightTint,
+                        ],
+                ),
               ),
-            ],
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: isDark
-                  ? [
-                      AppColors.darkSurface,
-                      AppColors.darkSurfaceCard,
-                    ]
-                  : [
-                      Colors.white,
-                      AppColors.lightSurfaceCard,
-                    ],
-            ),
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(20),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(21),
             child: Stack(
               children: [
                 // Top accent status glow
@@ -226,12 +258,14 @@ class TableCard extends StatelessWidget {
                 ),
               ],
             ),
+            ),
           ),
         ),
       ),
-    )
+    ),
+  )
         .animate()
-        .fade(duration: 300.ms)
-        .slideY(begin: 0.1, end: 0, duration: 300.ms, curve: Curves.easeOutCubic);
+        .fade(duration: 280.ms)
+        .slideY(begin: 0.08, end: 0, duration: 280.ms, curve: Curves.easeOutCubic);
   }
 }

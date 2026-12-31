@@ -12,30 +12,38 @@ class DioRetryInterceptor extends Interceptor {
   DioRetryInterceptor({
     required this.dio,
     required this.talker,
-    this.maxRetries = 3,
-    this.baseDelay = const Duration(milliseconds: 1000),
+    this.maxRetries = 2,
+    this.baseDelay = const Duration(milliseconds: 500),
   });
 
   @override
   Future<void> onError(DioException err, ErrorInterceptorHandler handler) async {
     final requestOptions = err.requestOptions;
-    
-    // Check if the request is marked to skip retry
+
+    // Skip retry when disabled, already inside a retry loop, or for non-idempotent writes
+    // (unless an Idempotency-Key is attached).
     final disableRetry = requestOptions.extra['disable_retry'] as bool? ?? false;
-    if (disableRetry) {
+    final isRetryAttempt = requestOptions.extra['is_retry_attempt'] as bool? ?? false;
+    final method = requestOptions.method.toUpperCase();
+    final isIdempotentMethod = method == 'GET' || method == 'HEAD' || method == 'OPTIONS';
+    final hasIdempotencyKey =
+        requestOptions.headers['Idempotency-Key'] != null ||
+        requestOptions.headers['X-Idempotency-Key'] != null;
+    final allowRetry = isIdempotentMethod || hasIdempotencyKey;
+
+    if (disableRetry || isRetryAttempt || !allowRetry || !_shouldRetry(err)) {
       return handler.next(err);
     }
 
-    final retryCount = requestOptions.headers['X-Retry-Count'] as int? ?? 0;
+    DioException lastError = err;
+    for (var attempt = 1; attempt <= maxRetries; attempt++) {
+      final delay = baseDelay * pow(2, attempt - 1);
+      requestOptions.headers['X-Retry-Count'] = attempt;
+      requestOptions.extra['is_retry_attempt'] = true;
 
-    if (_shouldRetry(err) && retryCount < maxRetries) {
-      final nextRetryCount = retryCount + 1;
-      requestOptions.headers['X-Retry-Count'] = nextRetryCount;
-
-      final delay = baseDelay * pow(2, retryCount);
       talker.warning(
         'Retrying request [${requestOptions.method}] ${requestOptions.path} '
-        '($nextRetryCount/$maxRetries) in ${delay.inMilliseconds}ms due to error: ${err.message ?? err.type.name}',
+        '($attempt/$maxRetries) in ${delay.inMilliseconds}ms due to error: ${lastError.message ?? lastError.type.name}',
       );
 
       await Future.delayed(delay);
@@ -44,12 +52,14 @@ class DioRetryInterceptor extends Interceptor {
         final response = await dio.fetch(requestOptions);
         return handler.resolve(response);
       } on DioException catch (retryErr) {
-        // Recurse into error handler for subsequent retries
-        return onError(retryErr, handler);
+        lastError = retryErr;
+        if (!_shouldRetry(retryErr)) {
+          return handler.next(retryErr);
+        }
       }
     }
 
-    return handler.next(err);
+    return handler.next(lastError);
   }
 
   bool _shouldRetry(DioException err) {

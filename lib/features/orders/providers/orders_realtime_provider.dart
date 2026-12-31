@@ -17,17 +17,19 @@ final orderAlertServiceProvider = Provider<OrderAlertService>((ref) {
 });
 
 final ordersRealtimeProvider = Provider<void>((ref) {
-  final authState = ref.watch(authNotifierProvider);
-  final staff = authState.loggedInStaff;
-  final branch = authState.selectedBranch;
+  final authKeys = ref.watch(
+    authNotifierProvider.select((s) => (s.loggedInStaff?.id, s.selectedBranch?.id)),
+  );
+  final staffId = authKeys.$1;
+  final branchId = authKeys.$2;
 
   // Only subscribe if staff is logged in and branch is selected
-  if (staff == null || branch == null) {
+  if (staffId == null || branchId == null) {
     return;
   }
 
   final supabase = Supabase.instance.client;
-  final service = OrdersRealtimeService(supabase, branch.id);
+  final service = OrdersRealtimeService(supabase, branchId);
   final alertService = ref.read(orderAlertServiceProvider);
   final orderAlertNotifier = ref.read(orderAlertNotifierProvider.notifier);
 
@@ -53,7 +55,7 @@ final ordersRealtimeProvider = Provider<void>((ref) {
                                  payload['assignedStaffId'])?.toString();
         if (assignedStaffId == null) {
           payload['intent'] = 'TABLE_ASSIGNMENT_REQUIRED';
-        } else if (assignedStaffId == staff.id) {
+        } else if (assignedStaffId == staffId) {
           payload['intent'] = 'NEW_ORDER_FOR_MY_TABLE';
         } else {
           payload['intent'] = 'NEW_ORDER_ASSIGNED_TO_OTHER';
@@ -66,7 +68,7 @@ final ordersRealtimeProvider = Provider<void>((ref) {
                                  event.payload['assigned_waiter_id'] ??
                                  event.payload['assignedStaffId'] ??
                                  event.payload['acceptedByStaffId'])?.toString();
-        final currentStaffId = staff.id;
+        final currentStaffId = staffId;
         final isMyOrder = orderAlertNotifier.isMyAcceptedOrder(orderId) ||
             (assignedStaffId != null && assignedStaffId == currentStaffId) ||
             assignedStaffId == null; // Unassigned table/order: broadcast to all staff
