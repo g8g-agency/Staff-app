@@ -164,10 +164,11 @@ class _SessionLockScreenState extends ConsumerState<SessionLockScreen> {
                     }),
                     IconButton(
                       icon: const Icon(Icons.fingerprint_rounded, size: 28, color: AppColors.error),
+                      tooltip: 'Use PIN to unlock',
                       onPressed: () {
-                        // Bypass simulation
-                        ref.read(authNotifierProvider.notifier).unlockSession(staff.pin);
-                        context.go('/tables');
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Enter your PIN to unlock this session.')),
+                        );
                       },
                     ),
                     OutlinedButton(

@@ -8,7 +8,6 @@ import '../../../../core/network/secure_storage.dart';
 import '../../../../core/errors/exceptions.dart';
 
 class AuthRepository {
-  // ignore: unused_field
   final SupabaseClient _supabase;
   final DioClient _dio;
 
@@ -36,11 +35,10 @@ class AuthRepository {
         // subscription relies on direct Supabase Postgres replication, which enforces RLS.
         // Thus, we must authenticate the Supabase client.
         // Authenticate the Supabase client so that Realtime/RLS works.
-        // recoverSession() accepts a raw refresh token and exchanges it
-        // for a new session pair — the correct API here, not setSession()
-        // which expects a full persisted JSON session string.
+        // setSession() exchanges a raw refresh token for a fresh session pair in gotrue v2.
+        // recoverSession() expects a full persisted JSON session string.
         try {
-          await _supabase.auth.recoverSession(refreshToken);
+          await _supabase.auth.setSession(refreshToken);
           debugPrint('[AuthRepository] Supabase client session established.');
         } catch (e) {
           debugPrint('[AuthRepository] Failed to set Supabase session: $e');

@@ -8,54 +8,53 @@ import 'table_grid_state.dart';
 
 part 'table_grid_notifier.g.dart';
 
-@riverpod
+@Riverpod(keepAlive: true)
 class TableGridNotifier extends _$TableGridNotifier {
   StreamSubscription<List<RestaurantTable>>? _subscription;
+  bool _disposed = false;
 
   @override
   FutureOr<TableGridState> build() async {
+    _disposed = false;
     final useCase = ref.watch(watchTablesUseCaseProvider);
-    
-    // Clean up previous subscriptions if any
+
+    // Register cleanup synchronously before any async gap
     ref.onDispose(() {
+      _disposed = true;
       _subscription?.cancel();
+      _subscription = null;
     });
 
-    final completer = Completer<TableGridState>();
-    
     // Subscribe to domain stream of table changes
     _subscription = useCase().listen(
       (tables) {
-        state = AsyncData(TableGridState(tables: tables, isLoading: false));
-        if (!completer.isCompleted) {
-          completer.complete(TableGridState(tables: tables, isLoading: false));
+        if (!_disposed) {
+          state = AsyncData(TableGridState(tables: tables, isLoading: false));
         }
       },
       onError: (err, stack) {
-        state = AsyncError(err, stack);
-        if (!completer.isCompleted) {
-          completer.completeError(err, stack);
+        if (!_disposed) {
+          state = AsyncError(err, stack);
         }
-      }
+      },
     );
-    
-    // Start with cached/db values if available
+
+    // Fetch tables (repository falls back to local cache on network/timeout failure)
     try {
       final initialTables = await ref.read(tablesRepositoryProvider).getTables();
-      if (!completer.isCompleted) {
-        return TableGridState(tables: initialTables, isLoading: false);
-      }
+      return TableGridState(tables: initialTables, isLoading: false);
     } catch (_) {
-      // Ignore initial load error, stream will update
+      return const TableGridState(tables: [], isLoading: false);
     }
-
-    return const TableGridState(isLoading: true);
   }
 
   Future<void> refreshTables() async {
+    if (_disposed) return;
     try {
       final freshTables = await ref.read(tablesRepositoryProvider).getTables();
-      state = AsyncData(TableGridState(tables: freshTables, isLoading: false));
+      if (!_disposed) {
+        state = AsyncData(TableGridState(tables: freshTables, isLoading: false));
+      }
     } catch (e) {
       debugPrint('[TableGridNotifier] refreshTables failed: $e');
     }

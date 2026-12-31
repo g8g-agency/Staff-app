@@ -17,17 +17,19 @@ final orderAlertServiceProvider = Provider<OrderAlertService>((ref) {
 });
 
 final ordersRealtimeProvider = Provider<void>((ref) {
-  final authState = ref.watch(authNotifierProvider);
-  final staff = authState.loggedInStaff;
-  final branch = authState.selectedBranch;
+  final authKeys = ref.watch(
+    authNotifierProvider.select((s) => (s.loggedInStaff?.id, s.selectedBranch?.id)),
+  );
+  final staffId = authKeys.$1;
+  final branchId = authKeys.$2;
 
   // Only subscribe if staff is logged in and branch is selected
-  if (staff == null || branch == null) {
+  if (staffId == null || branchId == null) {
     return;
   }
 
   final supabase = Supabase.instance.client;
-  final service = OrdersRealtimeService(supabase, branch.id);
+  final service = OrdersRealtimeService(supabase, branchId);
   final alertService = ref.read(orderAlertServiceProvider);
   final orderAlertNotifier = ref.read(orderAlertNotifierProvider.notifier);
 
@@ -47,22 +49,38 @@ final ordersRealtimeProvider = Provider<void>((ref) {
     } else if (event.type == RealtimeOrderEventType.update) {
       final status = (event.payload['status'] ?? event.payload['order_status'])?.toString().toLowerCase();
       if (status == 'accepted') {
+        final payload = Map<String, dynamic>.from(event.payload);
+        final assignedStaffId = (payload['assigned_staff_id'] ??
+                                 payload['assigned_waiter_id'] ??
+                                 payload['assignedStaffId'])?.toString();
+        if (assignedStaffId == null) {
+          payload['intent'] = 'TABLE_ASSIGNMENT_REQUIRED';
+        } else if (assignedStaffId == staffId) {
+          payload['intent'] = 'NEW_ORDER_FOR_MY_TABLE';
+        } else {
+          payload['intent'] = 'NEW_ORDER_ASSIGNED_TO_OTHER';
+        }
         alertService.playNewOrderAlert();
-        orderAlertNotifier.enqueueAlert(event.payload);
+        orderAlertNotifier.enqueueAlert(payload);
       } else if (status == 'ready' || status == 'ready_for_pickup') {
         final orderId = (event.payload['id'] ?? event.payload['orderId'])?.toString() ?? '';
-        final isMyOrder = orderId.isNotEmpty
-            ? orderAlertNotifier.isMyAcceptedOrder(orderId)
-            : true;
+        final assignedStaffId = (event.payload['assigned_staff_id'] ??
+                                 event.payload['assigned_waiter_id'] ??
+                                 event.payload['assignedStaffId'] ??
+                                 event.payload['acceptedByStaffId'])?.toString();
+        final currentStaffId = staffId;
+        final isMyOrder = orderAlertNotifier.isMyAcceptedOrder(orderId) ||
+            (assignedStaffId != null && assignedStaffId == currentStaffId) ||
+            assignedStaffId == null; // Unassigned table/order: broadcast to all staff
 
         if (isMyOrder) {
-          debugPrint('[ordersRealtimeProvider] Ready alert for MY order $orderId — showing popup.');
+          debugPrint('[ordersRealtimeProvider] Ready alert for order $orderId — showing popup.');
           alertService.playOrderReadyAlert();
           orderAlertNotifier.enqueueReadyAlert(event.payload);
         } else {
-          debugPrint('[ordersRealtimeProvider] Ready alert for order $orderId — not mine, skipping.');
+          debugPrint('[ordersRealtimeProvider] Ready alert for order $orderId — assigned to other staff ($assignedStaffId), skipping.');
         }
-      } else if (status == 'cancelled' || status == 'rejected') {
+      } else if (status == 'cancelled' || status == 'rejected' || status == 'delivered' || status == 'completed') {
         final orderId = (event.payload['id'] ?? event.payload['orderId'])?.toString() ?? '';
         if (orderId.isNotEmpty) {
           orderAlertNotifier.dismissAlertForOrder(orderId);

@@ -93,14 +93,30 @@ class TablesRepositoryImpl implements TablesRepository {
       } catch (e) {
         // Queue the write on remote request failure and return optimistic local entity
         await offlineQueue.queueWrite(action: 'updateTableStatus', payload: payload);
-        final localTable = (await local.getCachedTables()).firstWhere((t) => t.id == id);
-        return localTable.toDomain();
+        final cached = await local.getCachedTables();
+        final match = cached.where((t) => t.id == id).firstOrNull;
+        if (match != null) return match.toDomain().updateStatus(status, orderId: orderId);
+        return RestaurantTable(
+          id: id,
+          label: id,
+          capacity: 0,
+          status: status,
+          activeOrderId: orderId,
+        );
       }
     } else {
       // Queue the write immediately and return optimistic local entity
       await offlineQueue.queueWrite(action: 'updateTableStatus', payload: payload);
-      final localTable = (await local.getCachedTables()).firstWhere((t) => t.id == id);
-      return localTable.toDomain();
+      final cached = await local.getCachedTables();
+      final match = cached.where((t) => t.id == id).firstOrNull;
+      if (match != null) return match.toDomain().updateStatus(status, orderId: orderId);
+      return RestaurantTable(
+        id: id,
+        label: id,
+        capacity: 0,
+        status: status,
+        activeOrderId: orderId,
+      );
     }
   }
 

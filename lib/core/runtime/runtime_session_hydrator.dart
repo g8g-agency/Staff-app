@@ -236,12 +236,12 @@ class RuntimeSessionHydrator {
       debugPrint('[RuntimeSessionHydrator] Fetching auth context failed: $e');
     }
     
-    // Provide a resilient fallback session context so Clock In succeeds smoothly
+    // Never grant wildcard permissions when auth context fetch fails.
     return {
       'user': {
         'id': staffId,
         'role': 'WAITER',
-        'permissions': ['*'],
+        'permissions': const <String>[],
         'tenantId': '00000000-0000-0000-0000-000000000000',
       }
     };

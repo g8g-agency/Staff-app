@@ -75,12 +75,6 @@ class TablesRemoteDatasourceImpl implements TablesRemoteDatasource {
   Stream<List<TableDto>> watchTables() {
     debugPrint('[TablesRemoteDatasource] watchTables stream initiated for branch: $_branchId');
 
-    // Trigger an initial fetch so the UI gets data immediately
-    getTables().catchError((Object e) {
-      debugPrint('[TablesRemoteDatasource] watchTables initial fetch error: $e');
-      return <TableDto>[];
-    });
-
     return _streamController.stream.map((tables) {
       debugPrint('[TablesRemoteDatasource] watchTables event received, count: ${tables.length}');
       return tables;

@@ -121,8 +121,7 @@ final menuAvailabilityPollingProvider = Provider.autoDispose<void>((ref) {
   final notifier = ref.watch(menuSnapshotNotifierProvider.notifier);
   final talker = ref.watch(talkerProvider);
   
-  final authState = ref.watch(authNotifierProvider);
-  final branchId = authState.selectedBranch?.id ?? 'mock_branch';
+  final branchId = ref.watch(authNotifierProvider.select((s) => s.selectedBranch?.id ?? 'mock_branch'));
 
   talker.info('[MenuPolling] Availability polling initialized for branch $branchId.');
 

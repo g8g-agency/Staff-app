@@ -2,7 +2,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:orderlyy_app/features/waiter_calls/domain/entities/waiter_call.dart';
 import 'package:orderlyy_app/features/notifications/presentation/state/notifications_provider.dart';
-import 'package:orderlyy_app/features/billing/data/services/printer_service.dart';
+import 'package:orderlyy_app/features/notifications/domain/entities/app_notification.dart';
 
 void main() {
   group('WaiterCall Priority & Urgency Logic', () {
@@ -94,32 +94,49 @@ void main() {
   });
 
   group('AppNotification & NotificationsNotifier Logic', () {
-    test('Initial notifications are populated with correct read/unread states', () {
-      final notifier = NotificationsNotifier();
-      final list = notifier.state;
+    List<AppNotification> seedNotifications() => [
+          AppNotification(
+            id: 'notif_1',
+            title: 'Order Ready',
+            message: 'Table 2 ready',
+            severity: NotificationSeverity.info,
+            category: NotificationCategory.kitchenReady,
+            timestamp: DateTime(2026, 1, 1, 12, 0),
+          ),
+          AppNotification(
+            id: 'notif_2',
+            title: 'Waiter Call',
+            message: 'Table 5 called',
+            severity: NotificationSeverity.urgent,
+            category: NotificationCategory.waiterCall,
+            timestamp: DateTime(2026, 1, 1, 12, 1),
+            isRead: true,
+          ),
+        ];
 
-      expect(list.length, 4);
-      expect(list.where((n) => !n.isRead).length, 3);
-      expect(list.where((n) => n.isRead).length, 1);
+    test('Initial notifications list starts empty', () {
+      final notifier = NotificationsNotifier();
+      expect(notifier.state, isEmpty);
     });
 
     test('Mark notification as read updates state correctly', () {
-      final notifier = NotificationsNotifier();
+      final notifier = NotificationsNotifier()..state = seedNotifications();
       expect(notifier.state.firstWhere((n) => n.id == 'notif_1').isRead, isFalse);
 
       notifier.markAsRead('notif_1');
       expect(notifier.state.firstWhere((n) => n.id == 'notif_1').isRead, isTrue);
+      expect(notifier.state.where((n) => !n.isRead), isEmpty);
     });
 
     test('Mark all notifications as read updates all states', () {
-      final notifier = NotificationsNotifier();
+      final notifier = NotificationsNotifier()..state = seedNotifications();
       notifier.markAllAsRead();
 
       expect(notifier.state.any((n) => !n.isRead), isFalse);
     });
 
     test('Clear notification removes it from list', () {
-      final notifier = NotificationsNotifier();
+      final notifier = NotificationsNotifier()..state = seedNotifications();
       final originalLength = notifier.state.length;
 
       notifier.clearNotification('notif_1');
@@ -128,18 +145,10 @@ void main() {
     });
 
     test('Clear all empties the notification feed list', () {
-      final notifier = NotificationsNotifier();
+      final notifier = NotificationsNotifier()..state = seedNotifications();
       notifier.clearAll();
 
       expect(notifier.state, isEmpty);
-    });
-  });
-
-  group('LocalPrinterService Network Printing Mock', () {
-    test('Simulated socket write executes or throws correctly', () {
-      final printer = LocalPrinterService();
-      // Ensure instantiation and type signature works
-      expect(printer, isA<LocalPrinterService>());
     });
   });
 }

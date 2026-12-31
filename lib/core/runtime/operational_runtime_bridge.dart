@@ -14,15 +14,11 @@
 //     → KitchenTicketProjectionNotifier (reactive UI layer)
 //
 import 'dart:async';
-// Presence events additionally flow through:
-//   → PresenceGovernanceRuntime → PresenceHeartbeatManager
-//     → PresenceProjectionNotifier (reactive UI layer)
-//
-// NO feature module may consume websocket payloads directly.
-// NO direct state mutation from realtime payloads.
-
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'domain/runtime_event.dart';
 import 'operational_runtime_hydrator.dart';
 import 'runtime_orchestrator.dart';
@@ -32,6 +28,8 @@ import 'replay_recovery_coordinator.dart';
 import 'invalidation_coordinator.dart';
 import 'projection_rebuild_engine.dart';
 import '../network/realtime_sync_manager.dart';
+import '../network/secure_storage.dart';
+import '../../features/auth/domain/entities/staff_member.dart';
 import '../../features/auth/presentation/state/auth_notifier.dart';
 import '../../features/orders/providers/orders_realtime_provider.dart';
 import '../../core/network/network_providers.dart';
@@ -242,20 +240,25 @@ class OperationalRuntimeBridge {
         await _ref.read(tableGridNotifierProvider.notifier).refreshTables();
         break;
       case RuntimeEventType.orderDelete:
+        await _store.applyValidatedEvent(event);
+        break;
       case RuntimeEventType.tableUpdate:
       case RuntimeEventType.tableDelete:
+        await _store.applyValidatedEvent(event);
+        await _ref.read(tableGridNotifierProvider.notifier).refreshTables();
+        break;
       case RuntimeEventType.waiterCall:
       case RuntimeEventType.waiterCallDelete:
+        await _store.applyValidatedEvent(event);
+        final calls = _store.getAuthoritativeWaiterCalls();
+        await _ref.read(waiterCallsRepositoryProvider).syncWaiterCalls(calls);
+        break;
 
       case RuntimeEventType.waitlistUpdate:
       case RuntimeEventType.waitlistDelete:
       case RuntimeEventType.staffPresenceUpdate:
       case RuntimeEventType.staffPresenceDelete:
         await _store.applyValidatedEvent(event);
-        if (event.type == RuntimeEventType.waiterCall || event.type == RuntimeEventType.waiterCallDelete) {
-          final calls = _store.getAuthoritativeWaiterCalls();
-          await _ref.read(waiterCallsRepositoryProvider).syncWaiterCalls(calls);
-        }
         break;
 
       // ── Kitchen Domain ────────────────────────────────────────────────────
@@ -271,10 +274,11 @@ class OperationalRuntimeBridge {
         );
         break;
 
-      // ── Order Placement Events (update projection, no alert popup) ──────────
+      // ── Order Placement Events (update projection and alert waiters) ──────────
       case RuntimeEventType.orderAssigned:
       case RuntimeEventType.orderReassigned:
         await _store.applyValidatedEvent(event);
+        await _handleOrderAlertEvent(event);
         break;
 
       // ── KDS / Status Transition Alert Domain ──────────────────────────────
@@ -326,10 +330,17 @@ class OperationalRuntimeBridge {
     final payload = Map<String, dynamic>.from(event.payload);
     final alertService = _ref.read(orderAlertServiceProvider);
     
+    // Check role eligibility: only service/waiter staff receive incoming order alert overlays
+    final loggedInStaff = _ref.read(authNotifierProvider).loggedInStaff;
+    if (loggedInStaff != null && loggedInStaff.role == StaffRole.kdsOperator) {
+      debugPrint('[OperationalRuntimeBridge] Staff role is kdsOperator — skipping waiter order alert overlay.');
+      return;
+    }
+    
     // Backend sends 'assignedStaffId' for ORDER_READY_FOR_PICKUP/ORDER_PREPARING
     // and 'acceptedByStaffId' for ORDER_ACCEPTED — check both.
     final assignedStaffId = (payload['assignedStaffId'] ?? payload['acceptedByStaffId']) as String?;
-    final currentStaffId = _ref.read(authNotifierProvider).loggedInStaff?.id;
+    final currentStaffId = loggedInStaff?.id;
 
     if (event.type == RuntimeEventType.orderReadyForPickup) {
       // Only notify the waiter who accepted this order on this device.
@@ -360,30 +371,34 @@ class OperationalRuntimeBridge {
       await _enrichAlertPayload(payload);
       unawaited(alertService.playOrderReadyAlert());
       _ref.read(orderAlertNotifierProvider.notifier).enqueueReadyAlert(payload);
-    } else if (event.type == RuntimeEventType.orderAccepted || event.type == RuntimeEventType.orderPreparing) {
+    } else if (event.type == RuntimeEventType.orderAccepted ||
+        event.type == RuntimeEventType.orderPreparing ||
+        event.type == RuntimeEventType.orderAssigned ||
+        event.type == RuntimeEventType.orderReassigned) {
       if (assignedStaffId == null) {
         // Unassigned table: Broadcast to all staff to claim
         debugPrint('[OperationalRuntimeBridge] ${event.type.name} — Table unassigned. Broadcasting TABLE_ASSIGNMENT_REQUIRED alert.');
         payload['intent'] = 'TABLE_ASSIGNMENT_REQUIRED';
-        // Backend ORDER_ACCEPTED payload is already complete (items, total, tableNumber).
-        // Enrichment is skipped to avoid a redundant authenticated API call.
+        await _enrichAlertPayload(payload);
         unawaited(alertService.playNewOrderAlert());
         _ref.read(orderAlertNotifierProvider.notifier).enqueueAlert(payload);
       } else if (assignedStaffId == currentStaffId) {
         // Already assigned to ME: targeted new-order notification (no claim button)
         debugPrint('[OperationalRuntimeBridge] ${event.type.name} — Table assigned to ME. Enqueuing NEW_ORDER_FOR_MY_TABLE alert.');
         payload['intent'] = 'NEW_ORDER_FOR_MY_TABLE';
-        // Backend ORDER_ACCEPTED payload is already complete (items, total, tableNumber).
-        // Enrichment is skipped to avoid a redundant authenticated API call.
+        await _enrichAlertPayload(payload);
         unawaited(alertService.playNewOrderAlert());
         _ref.read(orderAlertNotifierProvider.notifier).enqueueAlert(payload);
       } else {
-        // Assigned to someone else: ignore completely
-        debugPrint('[OperationalRuntimeBridge] ${event.type.name} — Table assigned to another staff ($assignedStaffId). Ignoring.');
-        return;
+        // Assigned to another staff member: notify for branch-wide situational awareness
+        debugPrint('[OperationalRuntimeBridge] ${event.type.name} — Table assigned to another staff ($assignedStaffId). Enqueuing NEW_ORDER_ASSIGNED_TO_OTHER alert.');
+        payload['intent'] = 'NEW_ORDER_ASSIGNED_TO_OTHER';
+        await _enrichAlertPayload(payload);
+        unawaited(alertService.playNewOrderAlert());
+        _ref.read(orderAlertNotifierProvider.notifier).enqueueAlert(payload);
       }
     } else {
-      // ORDER_ASSIGNED and other alerts — use assignedStaffId targeting
+      // Fallback for any other alerts — use assignedStaffId targeting
       if (assignedStaffId != null && assignedStaffId != currentStaffId) {
         debugPrint(
           '[OperationalRuntimeBridge] ${event.type.name} for staff $assignedStaffId, not me ($currentStaffId). Ignoring.',
@@ -400,12 +415,60 @@ class OperationalRuntimeBridge {
     }
   }
 
+  Future<Options?> _getAuthOptions() async {
+    try {
+      const secureStorage = SecureLocalStorage();
+      final runtimeToken = await secureStorage.read('runtime_token');
+      final accessToken = await secureStorage.read('access_token');
+      final sessionToken = Supabase.instance.client.auth.currentSession?.accessToken;
+      final authToken = (runtimeToken != null && runtimeToken.isNotEmpty)
+          ? runtimeToken
+          : (accessToken != null && accessToken.isNotEmpty)
+              ? accessToken
+              : sessionToken;
+
+      final prefs = await SharedPreferences.getInstance();
+      var tenantId = prefs.getString('device_tenant_id');
+      if (tenantId == null || tenantId.isEmpty) {
+        tenantId = _ref.read(authNotifierProvider).selectedOrg?.id;
+      }
+
+      final headers = <String, String>{};
+      if (authToken != null && authToken.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $authToken';
+      }
+      if (tenantId != null && tenantId.isNotEmpty) {
+        headers['x-tenant-id'] = tenantId;
+      }
+
+      if (headers.isNotEmpty) {
+        return Options(headers: headers);
+      }
+    } catch (e) {
+      debugPrint('[OperationalRuntimeBridge] Error getting auth options: $e');
+    }
+    return null;
+  }
+
   /// Fetches complete order details from the backend API and merges them into
   /// the payload BEFORE the alert is enqueued. This ensures the popup always
   /// renders with table number, items, and total on first display.
   Future<void> _enrichAlertPayload(Map<String, dynamic> payload) async {
     final orderId = (payload['orderId'] ?? payload['id'])?.toString();
     if (orderId == null || orderId.isEmpty) return;
+
+    // Pre-populate tableLabel from local TableGrid cache if available
+    final initialTableId = (payload['tableId'] ?? payload['table_id'])?.toString();
+    if ((payload['tableLabel'] == null || payload['tableLabel'] == 'N/A') && initialTableId != null) {
+      final tables = _ref.read(tableGridNotifierProvider).value?.tables ?? [];
+      final matched = tables.where((t) => t.id == initialTableId).firstOrNull;
+      if (matched != null) {
+        final l = matched.label.trim();
+        final resolvedLabel = l.toLowerCase().startsWith('table') ? l : 'Table $l';
+        payload['tableLabel'] = resolvedLabel;
+        payload['tableNumber'] = resolvedLabel;
+      }
+    }
 
     // If the realtime payload is already fully populated, skip the API fetch.
     final existingItems = payload['items'] as List?;
@@ -423,7 +486,8 @@ class OperationalRuntimeBridge {
       }
       try {
         final dio = _ref.read(dioClientProvider);
-        final response = await dio.get('/api/v1/orders/$orderId');
+        final options = await _getAuthOptions();
+        final response = await dio.get('/api/v1/orders/$orderId', options: options);
 
         if (response.statusCode == 200 && (response.data['success'] == true || response.data['status'] == 'success')) {
           final orderData = (response.data['data']?['order'] ??
@@ -447,9 +511,24 @@ class OperationalRuntimeBridge {
           final totalMinor = (totalRupees * 100).round();
 
           // Extract table label — backend resolves display_name or table_number
-          final tableLabel = (orderData['table_number'] ?? orderData['table_label'])?.toString() ?? '';
+          var tableLabel = (orderData['table_label'] ??
+                              orderData['tables']?['display_name'] ??
+                              orderData['tables']?['table_number'] ??
+                              orderData['table_number'])?.toString() ?? '';
 
-          if (alertItems.isNotEmpty || totalMinor > 0) {
+          if (tableLabel.isEmpty || tableLabel == 'Table' || tableLabel == 'N/A') {
+            final tableId = (orderData['table_id'] ?? orderData['tableId'] ?? payload['table_id'] ?? payload['tableId'])?.toString();
+            if (tableId != null) {
+              final tables = _ref.read(tableGridNotifierProvider).value?.tables ?? [];
+              final matched = tables.where((t) => t.id == tableId).firstOrNull;
+              if (matched != null) {
+                final l = matched.label.trim();
+                tableLabel = l.toLowerCase().startsWith('table') ? l : 'Table $l';
+              }
+            }
+          }
+
+          if (alertItems.isNotEmpty || totalMinor > 0 || (tableLabel.isNotEmpty && tableLabel != 'N/A')) {
             payload['items'] = alertItems;
             payload['itemCount'] = alertItems.length;
             payload['totalAmountMinor'] = totalMinor;
@@ -484,6 +563,9 @@ class OperationalRuntimeBridge {
       case 'table_update':
       case 'table.updated':
       case 'table_updated':
+      case 'table_vacated':
+      case 'table.vacated':
+      case 'TABLE_VACATED':
         return RuntimeEventType.tableUpdate;
       case 'table_delete':
         return RuntimeEventType.tableDelete;
@@ -523,8 +605,12 @@ class OperationalRuntimeBridge {
       case 'floor_analytics_delta':
         return RuntimeEventType.floorAnalyticsDelta;
       case 'order_assigned':
+      case 'order.assigned':
+      case 'NEW_ORDER_ALERT':
+      case 'new_order_alert':
         return RuntimeEventType.orderAssigned;
       case 'order_reassigned':
+      case 'order.reassigned':
         return RuntimeEventType.orderReassigned;
       case 'ORDER_ACCEPTED':
       case 'order_accepted':

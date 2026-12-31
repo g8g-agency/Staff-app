@@ -15,9 +15,12 @@ import '../../auth/presentation/state/auth_notifier.dart';
 // Token is read lazily from SecureLocalStorage inside the datasource on each request.
 final tablesRemoteDatasourceProvider = Provider<TablesRemoteDatasource>((ref) {
   final dio = ref.watch(dioClientProvider);
-  final authState = ref.watch(authNotifierProvider);
-  final branchId = authState.selectedBranch?.id ?? '';
-  return TablesRemoteDatasourceImpl(dio, branchId);
+  final branchId = ref.watch(
+    authNotifierProvider.select((s) => s.selectedBranch?.id ?? ''),
+  );
+  final datasource = TablesRemoteDatasourceImpl(dio, branchId);
+  ref.onDispose(datasource.dispose);
+  return datasource;
 });
 
 // 2. Local Datasource
